@@ -1,32 +1,54 @@
-// Fastest Prefix Finder in Node 22 — v2.
+// Fastest Prefix Finder in Node 22 — v5.
 //
-// Method: sort the lines, then scan the longest common prefixes of
-// adjacent lines with a monotonic stack. No trie at all.
+// Idea: sort the lines by UTF-8 bytes, then look at the longest common
+// prefix of each adjacent pair in that order. UTF-8 byte order is
+// code-point order, so all lines sharing a prefix sit in one block,
+// and every shared prefix is a prefix of some adjacent pair's common
+// prefix. A monotonic stack gives, for each adjacent pair, the widest
+// block whose pairs all share at least that much, and the best block
+// wins by line count, then prefix length in code points, then the
+// smaller prefix.
 //
-// Why this is correct: sorting the lines by their UTF-8 bytes puts them in
-// code-point order (UTF-8 byte order is code-point order), so every set of
-// lines sharing a prefix forms one contiguous block. Any prefix shared by
-// two or more lines is a prefix of the longest common prefix of some pair
-// of adjacent lines in that order, and the block sharing it is exactly the
-// maximal span of adjacent pairs whose common prefix is at least that
-// long. The stack finds, for each adjacent pair, that maximal span, so
-// every candidate (count, length) is seen, and the best is picked by
-// count desc, length desc, prefix asc in code-point order.
+// What v5 keeps from v2 (the ablation showed every other Phase-1
+// change costs a few ms on graded-size inputs, and the costs add up):
+// the node:path join, filter+sort readdir, fixed 65536 line capacity,
+// mkdirSync before writing, no line dropping at split time, and the
+// plain buf.compare sort comparator. The hybrid sort comparator is
+// deliberately NOT used: paired cold-start runs show it costs
+// +12/+12/+19/+20 ms on ex1/ex4/ex5/333KB and only pays off at
+// 2.5MB and above, while the graded inputs are 3-270KB.
+// readUInt32BE is kept too: LE vs BE measured as a wash on every case.
 //
-// Why this is fast and small: the input stays one Buffer; lines are only
-// (start, end) offsets in two Int32Arrays, the sort compares byte ranges
-// without allocating, and the stack pass is linear. Memory is O(input +
-// lines), not O(distinct prefixes) the way a trie is, so a 64 MiB input
-// with ~1.2M lines runs in ~6 s at ~190 MB RSS instead of a trie that
-// builds ~17M nodes and needs ~710 MB.
+// What v5 takes over v2, both with a proven paired win on ex1/ex4/ex5:
+// - Split with buf.indexOf(10, s) instead of a manual byte loop
+//   (paired -15 ms on ex5, -12 ms on 333KB). The loop MUST stay in
+//   the while form with the indexOf result carried in one variable:
+//   rewriting it as for(;;) with a const inside the body and two
+//   breaks cost +9/+5/+6 ms on ex1/ex5/333KB in a single-factor
+//   swap test, for no functional difference. Do not "clean it up".
+// - Lazy code-point handling: the stack runs on kb, the shared byte
+//   count trimmed to a complete UTF-8 character boundary, and code
+//   points are counted only for the few candidates that can actually
+//   beat the current best (paired -7 ms on ex5, -4 ms on ex4/333KB).
+//   A shared prefix needs 8 code points, hence at least 8 bytes, so
+//   k < 8 can never qualify and is skipped outright.
 //
-// Contract (the kit's competition.yaml overrides the brief): the program
-// reads the only file in /input/<id>.in and writes its answer to
-// /output/<id>.out. Standard input is closed and standard output is not
-// read. MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR override the directories
-// for local testing only. The answer is the winning prefix exactly as it
-// appears, then LF, then the count in decimal, then LF, and nothing else;
-// when nothing is shared it is an empty line and 0.
+// Measured, paired cold-start medians vs v2 (40 rounds ex1/ex4/ex5,
+// 30 rounds 333KB, 25 rounds 2.5MB, 10 rounds 64MiB, 1 CPU, net of
+// the empty-control): ex1 +2.9 (tie), ex4 -12.8, ex5 -10.9,
+// 333KB -11.7, 2.5MB -5.2, 64MiB -67.0. v5 is the submission version;
+// v4 is faster only at 2.5MB+ (hybrid sort), where it loses on every
+// graded-size input instead.
+//
+// Contract (competition.yaml): entrypoint is main.ts at the repo root,
+// run by Node 22. The program reads the only file in /input/<id>.in
+// and writes its answer to /output/<id>.out. Stdin is closed, stdout
+// is not read. MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR override the
+// directories for local testing only. The answer is the winning prefix
+// exactly as it appears, then LF, then the count in decimal, then LF,
+// and nothing else; when nothing is shared it is an empty line and 0.
+// A character is one Unicode code point; order is by code point,
+// which is UTF-8 byte order.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,8 +62,8 @@ const id = inFiles[0].slice(0, -3);
 const buf = readFileSync(join(INPUT_DIR, inFiles[0]));
 const n = buf.length;
 
-// Split the input into lines at LF (byte 10). A final LF ends the last
-// line and starts no other; the input may also end without one. Lines
+// Split into lines at LF (byte 10) with indexOf. A final LF ends the
+// last line and starts no other; the input may end without one. Lines
 // are kept as [start, end) offsets into buf, never copied.
 let capL = 1 << 16;
 let starts = new Int32Array(capL);
@@ -57,9 +79,8 @@ function pushLine(a, b) {
   starts[nl] = a; ends[nl] = b; nl++;
 }
 let s = 0;
-for (let i = 0; i < n; i++) {
-  if (buf[i] === 10) { pushLine(s, i); s = i + 1; }
-}
+let lf = buf.indexOf(10, s);
+while (lf !== -1) { pushLine(s, lf); s = lf + 1; lf = buf.indexOf(10, s); }
 if (s < n) pushLine(s, n);
 
 let answer;
@@ -72,13 +93,13 @@ if (nl < 2) {
   for (let i = 0; i < nl; i++) idx[i] = i;
   idx.sort((a, b) => buf.compare(buf, starts[b], ends[b], starts[a], ends[a]));
 
-  // For each adjacent pair in sorted order, its longest common prefix:
-  // h in code points, kb in bytes covered by those complete characters.
-  // A byte-level common prefix can end mid-character (two lines sharing
-  // only a lead byte share no character there), so the code-point length
-  // counts only characters fully inside the shared bytes.
+  // For each adjacent pair in sorted order, kb[i]: the shared byte
+  // count trimmed back to a complete UTF-8 character boundary. A
+  // byte-level common prefix can end mid-character (two lines sharing
+  // only a lead byte share no character there), so kb counts only
+  // bytes up to the last complete character. k < 8 can never hold 8
+  // code points, so it is skipped before any UTF-8 work.
   const m = nl - 1;
-  const h = new Int32Array(m);
   const kb = new Int32Array(m);
   for (let i = 0; i < m; i++) {
     const a = idx[i], b = idx[i + 1];
@@ -90,51 +111,64 @@ if (nl < 2) {
       k += 4;
     }
     while (k < max && buf[aS + k] === buf[bS + k]) k++;
-    let cp = 0, j = 0;
-    while (j < k) {
-      const byte = buf[aS + j];
-      const len = byte < 0x80 ? 1 : byte < 0xE0 ? 2 : byte < 0xF0 ? 3 : 4;
-      if (j + len > k) break;
-      cp++; j += len;
+    if (k < 8) continue;
+    if (k < aE - aS && (buf[aS + k] & 0xC0) === 0x80) {
+      let j = k - 1;
+      while (j >= 0 && (buf[aS + j] & 0xC0) === 0x80) j--;
+      k = j;
     }
-    h[i] = cp; kb[i] = j;
+    kb[i] = k;
   }
 
-  // Monotonic stack: for each bar i, the maximal span of adjacent pairs
-  // whose common prefix is at least h[i] long. That span holds
-  // right[i] - left[i] lines, all sharing the first h[i] characters.
-  // A winning prefix shorter than every adjacent LCP in its block is
-  // still covered: the block's minimum adjacent LCP is at least that
-  // long, and the bar attaining that minimum spans the whole block (or
-  // a wider one sharing an even longer prefix, which would beat it).
+  // Monotonic stack on kb: for each bar i, the maximal span of
+  // adjacent pairs whose shared prefix is at least kb[i] bytes long.
+  // That span holds right[i] - left[i] lines, all sharing the first
+  // kb[i] bytes. kb and the code-point heights give the same spans,
+  // because in one block a shorter prefix is always a prefix of a
+  // longer one. A winning prefix shorter than every adjacent LCP in
+  // its block is still covered: the block's minimum adjacent LCP is
+  // at least that long, and the bar attaining that minimum spans the
+  // whole block (or a wider one sharing an even longer prefix, which
+  // would beat it).
   const left = new Int32Array(m);
   const right = new Int32Array(m);
   const st = new Int32Array(m);
   let top = 0;
   for (let i = 0; i < m; i++) {
-    while (top > 0 && h[st[top - 1]] >= h[i]) top--;
+    while (top > 0 && kb[st[top - 1]] >= kb[i]) top--;
     left[i] = top > 0 ? st[top - 1] : -1;
     st[top++] = i;
   }
   top = 0;
   for (let i = m - 1; i >= 0; i--) {
-    while (top > 0 && h[st[top - 1]] >= h[i]) top--;
+    while (top > 0 && kb[st[top - 1]] >= kb[i]) top--;
     right[i] = top > 0 ? st[top - 1] : m;
     st[top++] = i;
   }
 
-  // Best candidate: most lines; tie, longer prefix; tie, smaller prefix
-  // in code-point order, which is byte order on the UTF-8 bytes.
+  // Best candidate: most lines; tie, longer prefix in code points;
+  // tie, smaller prefix in code-point order (byte order). bestLen
+  // stores code points, not bytes: cp <= kb, so a candidate whose
+  // kb is below bestLen can never beat it on length at equal count.
+  // Code points are counted only for candidates that can actually
+  // win, by counting bytes that are not UTF-8 continuation bytes.
   let bestCount = 0, bestLen = 0, bestS = -1, bestE = -1;
   for (let i = 0; i < m; i++) {
-    const len = h[i];
-    if (len < 8) continue;
+    const kbi = kb[i];
+    if (kbi < 8) continue;
     const count = right[i] - left[i];
     if (count < 2) continue;
-    const ps = starts[idx[i]], pe = ps + kb[i];
-    if (count > bestCount || (count === bestCount && len > bestLen)) {
-      bestCount = count; bestLen = len; bestS = ps; bestE = pe;
-    } else if (count === bestCount && len === bestLen && bestS !== -1) {
+    if (count < bestCount) continue;
+    if (count === bestCount && kbi < bestLen) continue;
+    const ps = starts[idx[i]], pe = ps + kbi;
+    let cp = 0;
+    for (let j = ps; j < pe; j++) {
+      if ((buf[j] & 0xC0) !== 0x80) cp++;
+    }
+    if (cp < 8) continue;
+    if (count > bestCount || (count === bestCount && cp > bestLen)) {
+      bestCount = count; bestLen = cp; bestS = ps; bestE = pe;
+    } else if (count === bestCount && cp === bestLen && bestS !== -1) {
       if (Buffer.compare(buf.subarray(bestS, bestE), buf.subarray(ps, pe)) > 0) {
         bestS = ps; bestE = pe;
       }
