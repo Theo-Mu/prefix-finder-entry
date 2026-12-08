@@ -9,6 +9,7 @@ Slug: `u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7`
 Prize: $3.20 total, 3 places ($1.46 / $1.02 / $0.72), entry fee $0.40 USDC.
 Deadline: Tue 2026-12-08 20:00 UTC (Taipei 2026-12-09 04:00).
 Repo at most 1 MiB. No submission, no fee paid yet (v1 is local only).
+
 ## Rules that matter (from the kit's competition.yaml — the brief alone is wrong)
 
 - Entrypoint is **`main.ts`** at the repo root, run by Node 22.
@@ -52,6 +53,7 @@ on a synthetic 64 MiB input. A byte-level trie in flat arrays was also
 built and tested: it survived 64 MiB but needed ~17M nodes / ~710 MB RSS
 and 7.9 s, while the sort version did the same input in 5.8 s at ~186 MB
 RSS and agreed on every output. Sort won on both speed and memory.
+
 ## Test results (2026-12-05)
 
 - Public examples: **5/5 pass** (exact byte compare), incl. ex4-practice
@@ -86,6 +88,7 @@ RSS and agreed on every output. Sort won on both speed and memory.
   40-char prefix): correct answer in **5.9 s** via main.ts, no OOM.
 - Own work (this VM, program-internal timing): ex4 ~10 ms, ex5 ~11–36 ms
   total incl. Node start — inside the kit's guidance (20 / 30–40 / 50 ms).
+
 ## Test results (v3, Phase 0 + Phase 1, 2026-12-05)
 
 - Public examples: **5/5 pass**, grade-local **valid, score 100, 5/5, 100/100**.
@@ -116,6 +119,7 @@ RSS and agreed on every output. Sort won on both speed and memory.
   the real gain is in warm core work (split) and on 64 MiB.
   No Phase 2 (hash bucketing / radix) — deferred per reviewer
   consensus, hidden tests are only 3-270 KB.
+
 ## Test results (v4, Phase 0 + Phase 1, 2026-12-05)
 
 - Public examples: **5/5 pass**, grade-local **valid, score 100, 5/5, 100/100**
@@ -166,6 +170,7 @@ RSS and agreed on every output. Sort won on both speed and memory.
   Recommendation: keep v2 (commit 2f88c2d, already check 16/16)
   as the submission candidate; keep v4 as local benchmark only,
   do NOT push v4 yet.
+
 ## Test results (v5, ablation + v2 skeleton, 2026-12-06)
 
 - v5 = v2 skeleton + indexOf split (while form) + lazy kb LCP, only
