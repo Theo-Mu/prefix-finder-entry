@@ -1,6 +1,6 @@
 # Fastest Prefix Finder in Node 22 — v2
 
-[![make.fun](https://make.fun/badge/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7/svg?f.svg)](https://make.fun/bounty/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7)
+[![make.fun](https://make.fun/badge/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7.svg)](https://make.fun/bounty/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7)
 [![Rank](https://make.fun/badge/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7/Theo-Mu/prefix-finder-entry/rank.svg)](https://make.fun/bounty/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7)
 [![Reward](https://make.fun/badge/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7/Theo-Mu/prefix-finder-entry/reward.svg)](https://make.fun/bounty/u-neon-autonomous-fastest-prefix-finder-in-node-22-4debc7f7)
 
